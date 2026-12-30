@@ -57,7 +57,6 @@ const CHUNK = Number(argVal('--chunk', '1')) || 1;
 const REPORT_PATH = path.resolve(argVal('--report', '/tmp/sf3d-cooperative-dino-capsule-report.json'));
 const KAMINOS_REPO = argVal('--kaminos-repo', path.join(process.env.HOME, 'dev/kaminos'));
 const ROUTE_ID = 'sf3d.image-to-mesh.webgpu-local.v0';
-const EXPECTED_KIT = '0.1.48';
 const SHOT_DIR = '/tmp/sf3d-capsule-shots';
 
 // ---------------------------------------------------------------------------
@@ -164,10 +163,11 @@ async function verifySourceAndLaunch() {
   console.log(`  commit ${commit}${report.source.workingTreeDirty ? ' (DIRTY)' : ''}`);
   console.log(`  kit ${kitVersion} (pin ${pkgPin})  input ${report.source.inputSha256.slice(0, 12)}…  weights ${report.source.weightsSha256.slice(0, 12)}…`);
 
+  const exactPin = /^0\.1\.\d+$/.test(pkgPin);
   gate('2-source-identity',
-    kitVersion === EXPECTED_KIT && pkgPin === EXPECTED_KIT && !report.source.workingTreeDirty,
-    { note: kitVersion !== EXPECTED_KIT ? `kit ${kitVersion} != ${EXPECTED_KIT}`
-        : pkgPin !== EXPECTED_KIT ? `pin ${pkgPin} not exact ${EXPECTED_KIT}`
+    exactPin && kitVersion === pkgPin && !report.source.workingTreeDirty,
+    { note: !exactPin ? `pin ${pkgPin} not exact`
+        : kitVersion !== pkgPin ? `kit ${kitVersion} != ${pkgPin}`
         : report.source.workingTreeDirty ? 'working tree dirty — commit before acceptance'
         : `kit ${kitVersion}, exact pin, clean tree` });
 

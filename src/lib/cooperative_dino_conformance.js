@@ -26,12 +26,13 @@
  * so the fingerprint is bound to the real orchestration, not to device output.
  */
 
+import manifest from '../../package.json' with { type: 'json' };
 import { defineDinoEncoderManifest, driveDinoCooperativeBoundary, SF3D_ROUTE_ID } from './cooperative_dino.js';
 import { recordDinoDispatchTrace, VIT_NUM_BLOCKS } from './sf3d_backbone.js';
 
 export const SF3D_DINO_ADAPTER_ID = 'sf3d.dino.cooperative.webgpu.v0';
 export const SF3D_CONFORMANCE_ID = 'sf3d:cooperative-adapter:v0';
-export const REQUIRED_KIT_VERSION = '0.1.48';
+export const REQUIRED_KIT_VERSION = manifest.devDependencies['@kaminos/webgpu-inference-kit'];
 
 /**
  * Deterministic SHA-256 over a string, using WebCrypto (browser + Node 20+).

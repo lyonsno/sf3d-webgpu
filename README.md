@@ -13,7 +13,7 @@ WebGPU application — the same runtime spine used by the
 
 ![Input photo of a chair transformed into a generated 3D mesh](docs/assets/hero-before-after.png)
 
-*A single photo becomes a textured, UV-unwrapped GLB in about 40 s on an M4 Max (the default product route; about 22 s single-submit) — generated entirely by WebGPU compute shaders in the browser. Output above is the bundled `demo_chair.png` example.*
+*The bundled `demo_chair.png` becomes a textured, UV-unwrapped GLB in the browser. The default route lets the host render between GPU submissions.*
 
 ## Quick Start
 
@@ -28,7 +28,7 @@ hf download BasinShapers/sf3d-webgpu-weights weights.bin --local-dir public/
 npm run dev            # or: npx vite --port 5177
 # Open http://localhost:5177/
 # Click "Try Demo (Chair)" or drop any image
-# Click "Generate 3D Mesh" (about 40 s on M4 Max)
+# Click "Generate 3D Mesh"
 # Click "Download GLB"
 ```
 
@@ -204,10 +204,14 @@ GPU gets about 4.4× more submissions per second (1,999/s vs 452/s), because
 the two-stream stage no longer monopolizes the device between submissions.
 With a contender the largest remaining gap (132.7 ms) sits in the CLIP
 material estimate, the one GPU stage that still runs as a single submission;
-the cooperative stages stay under 60 ms. The cost is wall time: the fine
-two-stream duties make the route about 1.8× longer than the single-submit
-path. The GLB is byte-identical in every row. Receipts:
-[`smoke-receipts/product-route-witness-*_ba2b157.json`](smoke-receipts/).
+the cooperative stages stayed under 60 ms. In that build, the cooperative
+route took about 1.8× as long as single-submit. The GLB was byte-identical
+in every row. [Historical measurements](smoke-receipts/).
+
+The earlier planner copied the growing execution history on each duty.
+Kit 0.1.61 keeps the full history but only copies it when a snapshot is
+requested. The two-stream stage still has 2,922 duties, with the same
+completion fences and yields. The table above predates that change.
 
 ```bash
 npm run smoke:product-route                      # product route, idle page
@@ -252,26 +256,15 @@ largest frame gap was 92.4 ms and the GLB byte-identical. Receipt:
 
 ### In the live Kaminos flame
 
-The first real host is the [Kaminos](https://github.com/lyonsno/kaminos)
-volume renderer: branch `cc/slow-sf3d-live-flame-0916` loads the library
-build above through the app's composition-module seam
-(`#composition_module_url=./sf3d-live-flame-inject.mjs`) and runs SF3D beside
-a live basin flame in one page. That app route does not lend out its
-`GPUDevice`, so this composition is the second-device shape: SF3D on its own
-device, the flame on the app's, one GPU underneath, both labeled so in the
-page's HUD. The HUD carries the page's own frame-cadence witness, the duty
-counts, and the GLB hash against the canonical demo-chair hash, and
-[`tools/smoke_live_flame_composition.mjs`](tools/smoke_live_flame_composition.mjs)
-drives the same page in Chrome and records a flame-only baseline before the
-run.
+The [Kaminos integration](https://github.com/lyonsno/kaminos/blob/main/src/sf3d-live-flame-inject.mjs)
+passes the scene's WebGPU device to SF3D. The producer gives the renderer
+opportunities to submit scene and flame work on that same queue. To check
+that the flame is advancing, look at the simulation step and scene draw
+counters during inference, not just the page's animation callbacks.
 
-What the first run measured, honestly: the page kept animating throughout,
-but the flame's own per-frame GPU work and SF3D's per-duty fences serialize on
-one GPU with neither side aware of the other, so the two-stream stage advanced
-about ten times slower than standalone (roughly 200 ms per duty against 12 ms)
-and the page's worst frame gap reached 316 ms. That is the measurement that
-decides the next step: the same-device interlock above once the host lends its
-device, or a coarser composition profile of the product route.
+The [original two-device experiment](tools/smoke_live_flame_composition.mjs)
+ran SF3D and the flame on separate devices on the same GPU. Its timings
+describe that earlier setup.
 
 ## Numerical Match to PyTorch
 
