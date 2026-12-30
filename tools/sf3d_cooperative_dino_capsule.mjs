@@ -35,7 +35,7 @@
  */
 import puppeteer from 'puppeteer-core';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { matchesDinoKit } from './dino_capsule_identity.mjs';
 import fs from 'node:fs';
 import net from 'node:net';
 import crypto from 'node:crypto';
@@ -93,11 +93,6 @@ function fail(phase, message, extra = {}) {
   console.error(`  report: ${REPORT_PATH}`);
   process.exit(1);
 }
-export function matchesDinoKit({kitPin, kitVersion}, {coopOn, coopOff}) {
-  return /^0\.1\.\d+$/.test(kitPin) && kitVersion === kitPin &&
-    coopOn?.cooperative?.kitVersion === kitPin && coopOff?.cooperative?.kitVersion === kitPin;
-}
-
 function gate(id, passed, detail = {}) {
   report.gates[id] = { passed, ...detail };
   console.log(`  ${passed ? '✓' : '✗'} gate ${id}${detail.note ? ` — ${detail.note}` : ''}`);
@@ -687,7 +682,7 @@ function emitLandingCapsule(viewer) {
 // ---------------------------------------------------------------------------
 // main
 // ---------------------------------------------------------------------------
-if (process.argv[1] === fileURLToPath(import.meta.url)) (async () => {
+(async () => {
   console.log('SF3D cooperative-DINO acceptance capsule\n');
   const { pageUrl } = await verifySourceAndLaunch();
   const { coopArm, disArm, browser } = await runArms(pageUrl);

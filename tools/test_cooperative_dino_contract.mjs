@@ -15,7 +15,7 @@
  */
 import assert from 'node:assert/strict';
 import manifest from '../package.json' with { type: 'json' };
-import { matchesDinoKit } from './sf3d_cooperative_dino_capsule.mjs';
+import { matchesDinoKit } from './dino_capsule_identity.mjs';
 
 const pin = manifest.devDependencies['@kaminos/webgpu-inference-kit'];
 const installed = {kitPin:pin, kitVersion:pin};
