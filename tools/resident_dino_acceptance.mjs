@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import {createHash} from 'node:crypto';
 import {phaseHostHeadroomIsAdmitted} from './memory_admission.mjs';
+const manifest=JSON.parse(fs.readFileSync(new URL('../package.json',import.meta.url),'utf8'));
+const expectedKitVersion=manifest.devDependencies['@kaminos/webgpu-inference-kit'];
 // Component accounting for the source-fixed encoder, not opaque driver backing.
 export function dinoPhaseDemand(phase){
   if(!['preprocess','camera','dino-output'].includes(phase.name)&&!/^dino-block-(?:[0-9]|1[0-9]|2[0-3])$/.test(phase.name))throw Error('unknown encoder phase');
@@ -55,7 +57,9 @@ export function acceptResidentDino(report){
   require(report.status==='passed'&&report.phase==='complete','run not complete');
   require(report.source?.clean&&report.source.revision===report.requested?.revision,'source not exact clean requested head');
   require(report.backend?.isFallbackAdapter===false&&/apple/i.test(report.backend?.vendor??''),'effective native Apple/nonfallback missing');
-  require(report.artifact?.servedSha256===report.artifact?.sha256&&!!report.artifact?.sha256&&report.artifact?.kitVersion==='0.1.53'&&report.artifact.sourceRevision===report.source?.revision,'effective built/served kit artifact mismatch');
+  require(report.artifact?.servedSha256===report.artifact?.sha256&&!!report.artifact?.sha256&&
+    /^\d+\.\d+\.\d+$/.test(expectedKitVersion)&&report.artifact.kitVersion===expectedKitVersion&&
+    report.artifact.sourceRevision===report.source?.revision,'effective built/served kit artifact mismatch');
   require(report.canonicalSource?.sha256===report.requested?.weightsSha256&&!!report.canonicalSource?.sha256,'immutable canonical source missing');
   const phases=report.dino?.weightPhases;
   require(Array.isArray(phases)&&phases.length===25&&phases.every(p=>p.status==='completed-retired'),'camera or24 complete weight phases missing');

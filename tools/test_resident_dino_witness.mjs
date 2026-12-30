@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {WEBGPU_INFERENCE_KIT_VERSION as kitVersion} from '@kaminos/webgpu-inference-kit';
 import * as witness from './resident_dino_acceptance.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -22,7 +23,7 @@ try{
   const observation=phase=>({phase,verdict:'admitted',host:{source:'live-macos',hostname:'host',model:'Mac14,9',processor:'Apple M2 Pro',observerErrors:[],hostFreeBytes:100},
     demand:{requiredBytes:10},process:{coverage:'sampled-owned-process-tree',lastObservation:{runId:'current',rootPid:42,status:'observed',sampledAggregatePhysicalFootprintBytes:10}}});
   const valid={status:'passed',phase:'complete',source:{clean:true,revision:'head',hostname:'host'},requested:{revision:'head',weightsSha256:'weights',processBudgetBytes:100},
-    backend:{vendor:'apple',isFallbackAdapter:false},artifact:{sha256:'bundle',servedSha256:'bundle',sourceRevision:'head',kitVersion:'0.1.53'},
+    backend:{vendor:'apple',isFallbackAdapter:false},artifact:{sha256:'bundle',servedSha256:'bundle',sourceRevision:'head',kitVersion},
     canonicalSource:{sha256:'weights',etag:'"weights"',byteLength:200},dino:{weightPhases:Array.from({length:25},()=>({status:'completed-retired'})),
       loadingReport:{sourceETag:'"weights"',expectedWeightBytes:200},cooperative:{status:'succeeded',schedulingMode:'cooperative',queueCompletionAuthority:'per-gpu-duty-prefix-fence',
         boundaries:[{completedItems:24,totalItems:24,actualRangeCount:24}]}},phaseObservations:phaseNames.map(observation),runId:'current',rootPid:42,
@@ -35,6 +36,7 @@ try{
   assert.equal(witness.acceptResidentDino(valid).ok,false,'same-length nonfinite replay input must invalidate acceptance');
   fs.writeFileSync(input,inputBytes);
   for(const mutate of [r=>r.backend.isFallbackAdapter=true,r=>r.artifact.servedSha256='old',r=>r.requested.revision='other',
+    r=>r.artifact.kitVersion='0.1.52',r=>delete r.artifact.kitVersion,
     r=>r.dino.cooperative.boundaries[0].completedItems=23,r=>r.dino.weightPhases.pop(),r=>r.phaseObservations.pop(),
     r=>r.phaseObservations[0].process.lastObservation.runId='stale',r=>r.phaseObservations[0].host.hostFreeBytes=0,
     r=>r.phaseObservations[0].process.lastObservation.sampledAggregatePhysicalFootprintBytes=101,

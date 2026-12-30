@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   addStagedSubmitStage,
   createSf3dImageToMeshRouteDefinition,
@@ -12,9 +13,11 @@ import {
   validateRouteReceipt,
 } from '@kaminos/webgpu-inference-kit';
 
-const [kitMajor, kitMinor, kitPatch] = WEBGPU_INFERENCE_KIT_VERSION.split('.').map(Number);
-assert.deepEqual([kitMajor, kitMinor], [0, 1]);
-assert.ok(kitPatch >= 4, `breathability contract requires kit >=0.1.4, got ${WEBGPU_INFERENCE_KIT_VERSION}`);
+const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+const expectedKit = manifest.devDependencies['@kaminos/webgpu-inference-kit'];
+assert.match(expectedKit, /^0\.1\.\d+$/, 'the cooperative runtime must be pinned exactly');
+assert.ok(Number(expectedKit.split('.')[2]) >= 4, 'breathability contract requires Kit >=0.1.4');
+assert.equal(WEBGPU_INFERENCE_KIT_VERSION, expectedKit, 'the runtime must match the project pin');
 
 const requiredStages = [
   'image-preprocess',

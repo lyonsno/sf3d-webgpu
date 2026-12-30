@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {WEBGPU_INFERENCE_KIT_VERSION as kitVersion} from '@kaminos/webgpu-inference-kit';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -27,7 +28,7 @@ try{
       lastObservation:{runId:'fixture',rootPid:42,status:'observed',atUnixMs:1001,sampledAggregatePhysicalFootprintBytes:10}}});
   const valid={status:'passed',phase:'complete',source:{clean:true,revision:'fixture-head',hostname:'fixture'},
     requested:{revision:'fixture-head',weightsSha256:'fixture-weights',processBudgetBytes:100,attentionRowsPerDuty:128},
-    backend:{vendor:'apple',isFallbackAdapter:false},artifact:{sha256:'fixture-bundle',servedSha256:'fixture-bundle',sourceRevision:'fixture-head',kitVersion:'0.1.53'},
+    backend:{vendor:'apple',isFallbackAdapter:false},artifact:{sha256:'fixture-bundle',servedSha256:'fixture-bundle',sourceRevision:'fixture-head',kitVersion},
     canonicalSource:{sha256:'fixture-weights',etag:'"fixture-weights"',byteLength:200},
     dino:{weightPhases:Array.from({length:25},()=>({status:'completed-retired'})),loadingReport:{sourceETag:'"fixture-weights"',expectedWeightBytes:200},
       cooperative:{status:'succeeded',schedulingMode:'cooperative',queueCompletionAuthority:'per-gpu-duty-prefix-fence',boundaries:[{completedItems:24,totalItems:24,actualRangeCount:24}]}},
