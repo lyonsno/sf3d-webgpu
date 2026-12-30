@@ -13,9 +13,7 @@
  *   1  checkout-owned Vite on an allocated port (no stray responder)
  *   2  verify checkout, commit, route, kit version, input hash, weights hash,
  *      browser, adapter, backend
- *   3  control (kit 0.1.36) + candidate (this checkout, kit 0.1.38) — but this
- *      single-checkout run exercises the candidate; the control is the audited
- *      bbfa6e0 identity recorded for the receipt (see --control-repo to run it)
+ *   3  both browser arms execute this checkout's exact Kit pin
  *   4  candidate executes all 24/24 DINO duties, cooperative fence authority,
  *      no fallback / hidden cap / stale config
  *   5  exact DINO numerical payload compared cooperative-vs-disabled (first
@@ -37,6 +35,7 @@
  */
 import puppeteer from 'puppeteer-core';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import net from 'node:net';
 import crypto from 'node:crypto';
@@ -94,6 +93,11 @@ function fail(phase, message, extra = {}) {
   console.error(`  report: ${REPORT_PATH}`);
   process.exit(1);
 }
+export function matchesDinoKit({kitPin, kitVersion}, {coopOn, coopOff}) {
+  return /^0\.1\.\d+$/.test(kitPin) && kitVersion === kitPin &&
+    coopOn?.cooperative?.kitVersion === kitPin && coopOff?.cooperative?.kitVersion === kitPin;
+}
+
 function gate(id, passed, detail = {}) {
   report.gates[id] = { passed, ...detail };
   console.log(`  ${passed ? '✓' : '✗'} gate ${id}${detail.note ? ` — ${detail.note}` : ''}`);
@@ -297,6 +301,7 @@ async function runArms(pageUrl) {
             tokensB64: toB64(new Uint8Array(out.dinoPayload.tokens.buffer)),
           } : null,
           cooperative: coop ? {
+            kitVersion: coop.kitVersion ?? null,
             schedulingMode: coop.schedulingMode, status: coop.status,
             queueCompletionAuthority: coop.queueCompletionAuthority,
             rangeCount: coop.boundaries?.[0]?.actualRangeCount ?? null,
@@ -324,6 +329,15 @@ async function runArms(pageUrl) {
       coopOn: { ...coopArm, glbBase64: undefined, dinoPayload: coopArm.dinoPayload ? { shape: coopArm.dinoPayload.shape, length: coopArm.dinoPayload.length } : null },
       coopOff: { ...disArm, glbBase64: undefined, dinoPayload: disArm.dinoPayload ? { shape: disArm.dinoPayload.shape, length: disArm.dinoPayload.length } : null },
     };
+
+    const kitMatches = matchesDinoKit(report.source, report.arms);
+    if (!kitMatches) await browser.close().catch(() => {});
+    gate('3-effective-kit', kitMatches, {
+      pin: report.source.kitPin, installed: report.source.kitVersion,
+      cooperative: coopArm.cooperative?.kitVersion ?? null,
+      disabled: disArm.cooperative?.kitVersion ?? null,
+      note: kitMatches ? 'both arms executed the pinned Kit' : 'missing or mismatched browser Kit',
+    });
 
     // GATE 4 — 24/24 duties + cooperative fence authority, no fallback.
     const c = coopArm.cooperative, d = disArm.cooperative;
@@ -648,7 +662,9 @@ function emitLandingCapsule(viewer) {
     source: {
       candidateCheckout: report.source.checkout,
       candidateCommit: report.source.commit,
-      kitVersion: report.source.kitVersion,
+      kitVersion: report.arms.coopOn.cooperative.kitVersion,
+      kitPin: report.source.kitPin,
+      installedKitVersion: report.source.kitVersion,
       route: ROUTE_ID,
       inputSha256: report.source.inputSha256,
       weightsSha256: report.source.weightsSha256,
@@ -671,7 +687,7 @@ function emitLandingCapsule(viewer) {
 // ---------------------------------------------------------------------------
 // main
 // ---------------------------------------------------------------------------
-(async () => {
+if (process.argv[1] === fileURLToPath(import.meta.url)) (async () => {
   console.log('SF3D cooperative-DINO acceptance capsule\n');
   const { pageUrl } = await verifySourceAndLaunch();
   const { coopArm, disArm, browser } = await runArms(pageUrl);

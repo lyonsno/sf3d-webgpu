@@ -14,6 +14,20 @@
  * Run: node tools/test_cooperative_dino_contract.mjs
  */
 import assert from 'node:assert/strict';
+import manifest from '../package.json' with { type: 'json' };
+import { matchesDinoKit } from './sf3d_cooperative_dino_capsule.mjs';
+
+const pin = manifest.devDependencies['@kaminos/webgpu-inference-kit'];
+const installed = {kitPin:pin, kitVersion:pin};
+const arm = kitVersion => ({cooperative:{kitVersion}});
+const matching = {coopOn:arm(pin), coopOff:arm(pin)};
+assert.equal(matchesDinoKit(installed, matching), true);
+for (const side of ['coopOn', 'coopOff']) {
+  for (const stale of ['0.1.53', undefined]) {
+    assert.equal(matchesDinoKit(installed, {...matching, [side]:arm(stale)}), false);
+  }
+}
+assert.equal(matchesDinoKit({...installed, kitVersion:'0.1.53'}, matching), false);
 
 import { SF3DImageTokenizer } from '../src/lib/sf3d_backbone.js';
 import {
@@ -150,6 +164,8 @@ async function recordCooperative(chunkBlocks, schedulingMode) {
     onProgress: (p) => progressEvents.push(p),
     invocationId: `test:${schedulingMode}:${chunkBlocks}`,
   });
+  assert.equal(report.kitVersion, pin,
+    'both DINO arms must report the executing Kit version');
   return { log, calls, report, progressEvents, result };
 }
 

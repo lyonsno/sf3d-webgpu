@@ -13,7 +13,7 @@
  * Steps 1 run on CPU. Steps 2-6 run on GPU. Step 7 runs on CPU.
  */
 
-import { createStorageBuffer, createEmptyBuffer, readBuffer } from './gpu.js';
+import { captureGpuBufferAllocations, createStorageBuffer, createEmptyBuffer, readBuffer } from './gpu.js';
 import { prepareConditionImage, validateConditionReply } from './condition_image.js';
 import { SF3D_IMAGE_PREPROCESS } from './preprocess_core.js';
 import { callWorker } from './worker_call.js';
@@ -355,10 +355,14 @@ export async function runInference(device, pipelines, weights, imageElement, onP
   // Source [p,c,h,w] at p*C*H*W + c*H*W + h*W + w
   // Dest [c, p*H*W + h*W + w] at c*3*H*W + p*H*W + h*W + w
   if (!weights.backbone._rearrangedEmbeddings) {
-    const encoder=device.createCommandEncoder();
-    weights.backbone._rearrangedEmbeddings=dispatchTokenizerEmbedding(
-      encoder,device,pipelines,weights.tokenizer.embeddings);
-    device.queue.submit([encoder.finish()]);
+    // A retry must never see a buffer from an unfinished or rejected submission.
+    const { value } = captureGpuBufferAllocations(() => {
+      const encoder = device.createCommandEncoder();
+      const output = dispatchTokenizerEmbedding(encoder, device, pipelines, weights.tokenizer.embeddings);
+      device.queue.submit([encoder.finish()]);
+      return output;
+    });
+    weights.backbone._rearrangedEmbeddings = value;
   }
   weights.backbone.tokenizer_embeddings_buf = weights.backbone._rearrangedEmbeddings;
 

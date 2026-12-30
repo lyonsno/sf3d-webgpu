@@ -24,6 +24,7 @@
  */
 
 import {
+  WEBGPU_INFERENCE_KIT_VERSION,
   createWebGpuCooperativeExecution,
   defineWebGpuCooperativeBoundaryManifest,
 } from '@kaminos/webgpu-inference-kit';
@@ -313,7 +314,8 @@ export async function runCooperativeDino(opts) {
     });
   });
 
-  return { result, report: execution.finish() };
+  const report = Object.freeze({ ...execution.finish(), kitVersion: WEBGPU_INFERENCE_KIT_VERSION });
+  return { result, report };
 }
 
 /**
