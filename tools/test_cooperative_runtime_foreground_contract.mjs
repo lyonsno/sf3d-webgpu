@@ -1,102 +1,140 @@
 #!/usr/bin/env node
-/**
- * Foreground-opportunity seam contract for the SF3D cooperative runtime
- * (cooperative_dino.js createSf3dCooperativeRuntime).
- *
- * The kit facade awaits runtime.prepareCommandDutyAtBoundary(descriptor,
- * schedulerInvocation) before every cooperative GPU encode. When the runtime is
- * given a foreground-opportunity interlock (the kit's
- * createWebGpuForegroundOpportunityInterlock shape), pending foreground demand
- * must be serviced at that boundary exactly as the kit's own runtime does:
- *   1. with pending demand: serviceAtBoundary is called once with
- *      position 'before-encode', the invocation id, the duty id and phase; the
- *      service record is attached to descriptor.metadata.foregroundOpportunityService;
- *   2. with no demand: serviceAtBoundary is NOT called (no synthetic service);
- *   3. a failed service throws (the duty is not encoded on top of a failed
- *      foreground turn);
- *   4. demand without an invocation identity throws;
- *   5. without an interlock the runtime stays a pass-through (unchanged A/B
- *      behavior).
- */
+// Exercise the installed Kit and SF3D's synchronous runtime entry with a
+// recording device. Nothing here asserts GPU completion or presentation.
 import assert from 'node:assert/strict';
-import { createSf3dCooperativeRuntime } from '../src/lib/cooperative_dino.js';
+import test from 'node:test';
+import {
+  createWebGpuCooperativeExecution,
+  createWebGpuForegroundService,
+} from '@kaminos/webgpu-inference-kit';
+import {
+  createSf3dCooperativeRuntime, defineDinoEncoderManifest, DINO_BOUNDARY_ID, SF3D_ROUTE_ID,
+} from '../src/lib/cooperative_dino.js';
 
-const fakeDevice = { queue: { submit() {}, onSubmittedWorkDone: async () => {} } };
+const invocationId = 'sf3d:dino:cooperative';
 
-function makeInterlock({ pending, serviceStatus = 'serviced' }) {
-  const calls = [];
-  return {
-    calls,
-    schema: 'kaminos.webgpu-foreground-opportunity-interlock.v0',
-    request() { throw new Error('not used'); },
-    snapshot() { return { pendingRequestCount: pending, activeServiceCount: 0, queuedServiceCount: 0 }; },
-    pressureSnapshot() { return { pendingRequestCount: pending, activeRequestCount: 0, activeServiceCount: 0, queuedServiceCount: 0 }; },
-    async serviceAtBoundary(boundary) {
-      calls.push(boundary);
-      return { schema: 'kaminos.webgpu-foreground-opportunity-service.v0', status: serviceStatus, boundary,
-        capturedRequestCount: pending, servicedRequestCount: serviceStatus === 'serviced' ? pending : 0,
-        failures: serviceStatus === 'failed' ? [{ requestId: 'kiln-frame:1', failure: { error: { message: 'kiln encode threw' } } }] : [] };
+async function fixture(t, { routeId = SF3D_ROUTE_ID, fence = () => Promise.resolve() } = {}) {
+  const events = [];
+  const device = {
+    queue: {
+      submit(buffers) { events.push(['submit', ...buffers]); },
+      onSubmittedWorkDone() { events.push(['fence']); return fence(); },
     },
-    finish() { return { receipts: [] }; },
   };
+  const foreground = createWebGpuForegroundService({ routeId, device });
+  const run = await foreground.beginRun('image-to-mesh');
+  t.after(async () => { await run.finish(); await foreground.dispose(); });
+  const hooks = {
+    foregroundOpportunities: run.foregroundOpportunities,
+    onQueueFenceResolved({ startedAtMs, completedAtMs, queueWaitMs }) {
+      assert.equal(queueWaitMs, completedAtMs - startedAtMs);
+      events.push(['retire']);
+    },
+    onBrowserYield({ startedAtMs, completedAtMs, elapsedMs }) {
+      assert.equal(elapsedMs, completedAtMs - startedAtMs);
+      events.push(['yield']);
+    },
+  };
+  const runtime = createSf3dCooperativeRuntime(device, hooks);
+  assert.equal(runtime.foregroundOpportunities, run.foregroundOpportunities);
+  function execute(blocks, beforeDuty = () => {}) {
+    const execution = createWebGpuCooperativeExecution({
+      runtime, manifest: defineDinoEncoderManifest(blocks), invocationId,
+    });
+    return execution.run(async cooperative => {
+      const gpu = cooperative.startBoundary(DINO_BOUNDARY_ID);
+      for (let range; (range = gpu.nextRange());) {
+        beforeDuty(range.itemStart);
+        await gpu.runGpuDuty(range, {
+          encode({ commandDuty }) {
+            events.push(['encode', range.itemStart, commandDuty.metadata.foregroundOpportunityService?.status]);
+            return range.itemStart;
+          },
+        });
+      }
+    }).then(() => execution.finish());
+  }
+  return { device, runtime, foreground, execute, events };
 }
-const invocation = { invocationId: 'sf3d:dino:cooperative', schedulerRevision: null };
 
-// 1. Pending demand is serviced at the boundary and recorded on the descriptor.
-{
-  const interlock = makeInterlock({ pending: 2 });
-  const runtime = createSf3dCooperativeRuntime(fakeDevice, { foregroundOpportunities: interlock });
-  const out = await runtime.prepareCommandDutyAtBoundary({ phase: 'dinov2-tokenizer', dutyId: 'dino:block:3' }, invocation);
-  assert.equal(interlock.calls.length, 1, 'one service turn per boundary');
-  const b = interlock.calls[0];
-  assert.equal(b.position, 'before-encode');
-  assert.equal(b.invocationId, 'sf3d:dino:cooperative');
-  assert.equal(b.dutyId, 'dino:block:3');
-  assert.equal(b.phase, 'dinov2-tokenizer');
-  assert.match(b.boundaryId, /^sf3d:dino:cooperative:foreground-boundary:\d+$/);
-  assert.equal(out.metadata.foregroundOpportunityService.status, 'serviced');
+test('a frame requested after an idle duty runs before the next encode with that duty’s identity', async t => {
+  const { foreground, execute, events, device } = await fixture(t);
+  let request;
+  const report = await execute(2, block => {
+    if (block === 1) request = foreground.request({
+      requestId: 'frame-1',
+      run(context) {
+        assert.equal(context.device, device);
+        context.submit(['frame']);
+      },
+    });
+  });
+  const receipt = await request.completion;
+  assert.equal(receipt.status, 'completed');
+  assert.equal(receipt.boundary.invocationId, invocationId);
+  assert.equal(receipt.boundary.position, 'before-encode');
+  assert.equal(receipt.boundary.phase, 'dinov2-tokenizer');
+  assert.equal(receipt.boundary.boundaryId, invocationId + ':foreground-boundary:2');
+  assert.equal(receipt.boundary.dutyId, invocationId + ':command-duty:2');
+  assert.deepEqual(events, [
+    ['encode', 0, undefined], ['submit', 0], ['fence'], ['retire'], ['yield'],
+    ['submit', 'frame'], ['encode', 1, 'serviced'], ['submit', 1], ['fence'], ['retire'], ['yield'],
+  ]);
+  assert.equal(report.observedPrefixFenceCount, 2);
+  assert.equal(report.invocationScheduler.waitForSubmittedWorkDone, false, 'yield itself must not fence');
+});
+
+test('only an existing interlock may be injected, never configuration for a private one', () => {
+  for (const [value, method] of [[{ runId: 'orphan' }, 'serviceAtBoundary'], [{ serviceAtBoundary() {} }, 'snapshot']]) {
+    assert.throws(() => createSf3dCooperativeRuntime({ queue: {} }, {
+      foregroundOpportunities: value,
+    }), new RegExp(method));
+  }
+});
+
+test('a different route cannot service a request or submit model work', async t => {
+  const { execute, events, foreground } = await fixture(t, { routeId: 'another.model' });
+  foreground.request({ requestId: 'other-frame', run() { events.push(['wrong-route']); } });
+  await assert.rejects(execute(1), /foregroundOpportunities .*route mismatch/);
+  assert.deepEqual(events, []);
+});
+
+test('a missing queue promise cannot retire scratch or be counted as completion', async t => {
+  const { execute, events } = await fixture(t, { fence: () => undefined });
+  await assert.rejects(execute(1), error => {
+    assert.match(error.message, /onSubmittedWorkDone must return a Promise/);
+    assert.equal(error.cooperativeExecutionReport.unfencedSubmittedGpuDutyCount, 1);
+    return true;
+  });
+  assert.deepEqual(events.filter(([kind]) => kind !== 'fence'), [['encode', 0, undefined], ['submit', 0]]);
+});
+
+test('a failed foreground turn refuses the encode and exposes the original error', async t => {
+  const { foreground, execute, events } = await fixture(t);
+  const request = foreground.request({ requestId: 'frame-1', run() { throw Error('kiln encode threw'); } });
+  await assert.rejects(execute(1), /kiln encode threw/);
+  assert.equal((await request.completion).status, 'failed-before-submission');
+  assert.deepEqual(events, []);
+});
+
+test('demand requires an invocation and preserves explicit duty identity and metadata', async t => {
+  const { runtime, foreground } = await fixture(t);
+  const descriptor = { phase: 'dinov2-tokenizer', dutyId: 'dino:block:3', metadata: { block: 3 } };
+  const prepare = id => runtime.prepareCommandDutyAtBoundary(descriptor, { invocationId: id });
+  assert.equal((await prepare(invocationId)).metadata.foregroundOpportunityService, undefined);
+  assert.equal(runtime.foregroundOpportunities.snapshot().noDemandBoundaryCount, 0);
+  const requests = ['a', 'b'].map(requestId => foreground.request({ requestId, run() {} }));
+  await assert.rejects(prepare(''), /requires an active invocation identity/);
+  const out = await prepare(invocationId);
+  assert.equal(out.metadata.block, 3);
   assert.equal(out.metadata.foregroundOpportunityService.servicedRequestCount, 2);
-  assert.equal(runtime.foregroundOpportunities, interlock, 'interlock exposed on the runtime');
-  console.log('ok  pending demand serviced before encode and recorded');
-}
+  assert.equal(runtime.foregroundOpportunities.snapshot().serviceCount, 1);
+  for (const request of requests) assert.equal((await request.completion).boundary.dutyId, descriptor.dutyId);
+});
 
-// 2. No demand → no synthetic service turn.
-{
-  const interlock = makeInterlock({ pending: 0 });
-  const runtime = createSf3dCooperativeRuntime(fakeDevice, { foregroundOpportunities: interlock });
-  const out = await runtime.prepareCommandDutyAtBoundary({ phase: 'post-processor', dutyId: 'pp:1' }, invocation);
-  assert.equal(interlock.calls.length, 0);
-  assert.equal(out.metadata?.foregroundOpportunityService, undefined);
-  console.log('ok  no demand → no service turn');
-}
-
-// 3. Failed service refuses the encode.
-{
-  const interlock = makeInterlock({ pending: 1, serviceStatus: 'failed' });
-  const runtime = createSf3dCooperativeRuntime(fakeDevice, { foregroundOpportunities: interlock });
-  await assert.rejects(
-    () => runtime.prepareCommandDutyAtBoundary({ phase: 'two-stream-backbone', dutyId: 'ts:9' }, invocation),
-    /kiln encode threw/);
-  console.log('ok  failed foreground service refuses the encode');
-}
-
-// 4. Demand without invocation identity refuses.
-{
-  const interlock = makeInterlock({ pending: 1 });
-  const runtime = createSf3dCooperativeRuntime(fakeDevice, { foregroundOpportunities: interlock });
-  await assert.rejects(
-    () => runtime.prepareCommandDutyAtBoundary({ phase: 'texture-bake', dutyId: 'tb:1' }, { invocationId: '' }),
-    /requires an active invocation identity/);
-  console.log('ok  demand without invocation identity refuses');
-}
-
-// 5. No interlock → pass-through (A/B behavior unchanged).
-{
-  const runtime = createSf3dCooperativeRuntime(fakeDevice, {});
-  const d = { phase: 'dinov2-tokenizer', dutyId: 'x' };
-  assert.equal(await runtime.prepareCommandDutyAtBoundary(d, invocation), d);
+test('without an interlock, preparation preserves the duty and produces no service', async () => {
+  const runtime = createSf3dCooperativeRuntime({ queue: {} });
+  const descriptor = { phase: 'dinov2-tokenizer', dutyId: 'x', metadata: { token: 1 } };
+  assert.deepEqual(await runtime.prepareCommandDutyAtBoundary(descriptor, { invocationId }), descriptor);
   assert.equal(runtime.foregroundOpportunities, null);
-  console.log('ok  no interlock → pass-through');
-}
-
-console.log('\nCOOPERATIVE RUNTIME FOREGROUND CONTRACT PASSED');
+});

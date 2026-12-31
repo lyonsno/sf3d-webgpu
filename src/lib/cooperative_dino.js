@@ -1,35 +1,18 @@
 /**
- * Cooperative DINO encoder boundary — first uptake of the Kaminos WebGPU
- * Inference Kit cooperative porting spine (@kaminos/webgpu-inference-kit@^0.1.36)
- * in the sf3d.image-to-mesh.webgpu-local.v0 route.
- *
- * Scope (session 7, cranial-depth-enema directive
- * `adopt-cooperative-porting-spine-0136-in-sf3d`): wire ONLY the DINOv2 ViT
- * encoder — a strictly sequential 24-block loop in sf3d_backbone.js — through
- * the kit's cooperative execution facade as one gpu-command boundary
- * (unit: vit-block, totalItems: 24). This is a scheduling-granularity change,
- * NOT a numerical change: the exact per-block dispatch sequence and tokenBufA/
- * tokenBufB ping-pong are preserved; the only difference from the legacy path
- * is that each block (or fixed chunk of blocks) is submitted as its own command
- * buffer with a browser yield between duties, instead of all 24 blocks landing
- * in one command buffer with one submit.
- *
- * The runtime here is adapter-owned and thin: it wraps the real GPUDevice.queue
- * and exposes exactly the surface createWebGpuCooperativeExecution() consumes
- * (routeId, queue.submit/onSubmittedWorkDone, runInvocation, commandDuties
- * .measureSubmission, hostPhases, yieldToBrowser). No kit inference-runtime,
- * session, or resource-residency machinery is pulled in for this first slice —
- * those are separate pending directives, deliberately kept out to avoid
- * ambiguous parity/perf regression attribution.
+ * DINO declares a fixed boundary over ViT blocks. Each chunk keeps the
+ * tokenizer's dispatch order and buffer ping-pong. The other SF3D stages
+ * share the same Kit runtime adapter with their own boundary manifests.
  */
 
 import {
+  SF3D_IMAGE_TO_MESH_ROUTE_ID,
   WEBGPU_INFERENCE_KIT_VERSION,
+  createWebGpuInferenceRuntime,
   createWebGpuCooperativeExecution,
   defineWebGpuCooperativeBoundaryManifest,
 } from '@kaminos/webgpu-inference-kit';
 
-export const SF3D_ROUTE_ID = 'sf3d.image-to-mesh.webgpu-local.v0';
+export const SF3D_ROUTE_ID = SF3D_IMAGE_TO_MESH_ROUTE_ID;
 export const DINO_COOPERATIVE_MANIFEST_ID = 'sf3d.dino-encoder-cooperative-boundaries.v0';
 export const DINO_BOUNDARY_ID = 'dino-vit-blocks';
 
@@ -80,23 +63,13 @@ export function defineDinoEncoderManifest(numBlocks, chunkBlocks = 1) {
   });
 }
 
-/**
- * Adapter-owned thin runtime over the real GPUDevice.queue.
- *
- * `yieldToBrowser` is a real macrotask yield (MessageChannel) so the browser
- * event loop can service a frame between submitted block duties — this is the
- * cooperative behavior the operator smoke measures. In scheduling-disabled A/B
- * the facade never calls yieldToBrowser, so both arms declare identical work
- * but only the cooperative arm actually cedes the main thread per duty.
- */
+// Keep the synchronous entry used by the cooperative executor. The first
+// invocation initializes one Kit runtime on the producer's existing device.
 export function createSf3dCooperativeRuntime(device, hooks = {}) {
   const now = () => globalThis.performance?.now?.() ?? Date.now();
-  // Optional kit foreground-opportunity interlock (the shape returned by
-  // createWebGpuForegroundOpportunityInterlock). When present, pending host
-  // demand — e.g. the kiln's flame frame — is serviced at every cooperative
-  // pre-encode boundary exactly as the kit's own runtime does, so the host's
-  // command buffers reach the shared queue ahead of the next inference duty.
   const foregroundOpportunities = hooks.foregroundOpportunities ?? null;
+  // A host must supply its live interlock. The Kit also accepts configuration,
+  // which would create a separate interlock disconnected from the host.
   if (foregroundOpportunities != null) {
     for (const method of ['serviceAtBoundary', 'snapshot']) {
       if (typeof foregroundOpportunities[method] !== 'function') {
@@ -104,118 +77,56 @@ export function createSf3dCooperativeRuntime(device, hooks = {}) {
       }
     }
   }
-  let foregroundBoundarySequence = 0;
-  const hasForegroundPressure = (snapshot) => snapshot.pendingRequestCount > 0
-    || snapshot.activeRequestCount > 0
-    || snapshot.activeServiceCount > 0
-    || snapshot.queuedServiceCount > 0;
-  const queue = {
-    submit(commandBuffers) {
-      device.queue.submit(commandBuffers);
-    },
-    async onSubmittedWorkDone() {
+  const queue = typeof hooks.onQueueFenceResolved !== 'function' ? device.queue : {
+    submit(buffers) { device.queue.submit(buffers); },
+    onSubmittedWorkDone() {
       const startedAtMs = now();
-      const result = await device.queue.onSubmittedWorkDone();
-      const completedAtMs = now();
-      if (typeof hooks.onQueueFenceResolved === 'function') {
+      const fence = device.queue.onSubmittedWorkDone();
+      // Leave invalid fences visible to the executor's completion checks.
+      if (typeof fence?.then !== 'function') return fence;
+      return fence.then(async result => {
+        const completedAtMs = now();
         await hooks.onQueueFenceResolved({
-          startedAtMs,
-          completedAtMs,
-          queueWaitMs: completedAtMs - startedAtMs,
+          startedAtMs, completedAtMs, queueWaitMs: completedAtMs - startedAtMs,
         });
-      }
-      return result;
+        return result;
+      });
     },
   };
 
+  let pending, kit;
+  function initialize(invocationId) {
+    return pending ??= createWebGpuInferenceRuntime({
+      routeId: SF3D_ROUTE_ID,
+      runtimeLabel: invocationId,
+      device, queue, foregroundOpportunities,
+      adapterName: device.adapterInfo?.description || device.adapterInfo?.device || 'unknown',
+      // The executor already fences each prefix (or the terminal prefix
+      // alone in disabled mode). A yield must not drain bounded work.
+      waitForSubmittedWorkDone: false,
+      async sleep() {
+        const startedAtMs = now();
+        await macrotaskYield();
+        const completedAtMs = now();
+        await hooks.onBrowserYield?.({
+          startedAtMs, completedAtMs, elapsedMs: completedAtMs - startedAtMs,
+        });
+      },
+    });
+  }
+
   return {
-    routeId: SF3D_ROUTE_ID,
-    runtimeLabel: 'sf3d-webgpu-cooperative-dino',
-    queue,
-    hostPhases: {
-      snapshot() {
-        return { status: 'not-instrumented', phase: 'dinov2-tokenizer' };
-      },
+    routeId: SF3D_ROUTE_ID, queue, foregroundOpportunities,
+    async runInvocation(options, fn) {
+      kit ??= await initialize(options.invocationId);
+      return kit.runInvocation(options, fn);
     },
-    commandDuties: {
-      // Observe/route the submission only — do NOT impose our own queue fence
-      // here. The facade owns fence policy: in cooperative mode it fences the
-      // queue prefix per duty (per-gpu-duty-prefix-fence); in disabled mode it
-      // takes exactly one terminal fence. Fencing here would double-fence the
-      // cooperative arm and, worse, force per-duty fences onto the disabled arm,
-      // destroying the scheduling A/B over identical declared work.
-      async measureSubmission(descriptor, submit) {
-        return submit();
-      },
+    async prepareCommandDutyAtBoundary(descriptor, invocation) {
+      kit ??= await initialize(invocation?.invocationId);
+      return kit.prepareCommandDutyAtBoundary(descriptor, invocation);
     },
-    foregroundOpportunities,
-    // The facade awaits this hook before each cooperative GPU encode. Without
-    // an interlock it is an honest pass-through (cooperation is the post-duty
-    // browser yield + per-duty queue fence). With an interlock, pending host
-    // demand is serviced here, before the next inference duty is encoded,
-    // mirroring the kit runtime: no demand → no synthetic service turn; a
-    // failed service refuses the encode; demand without an invocation
-    // identity refuses.
-    async prepareCommandDutyAtBoundary(descriptor, schedulerInvocation = null) {
-      if (!foregroundOpportunities) return descriptor;
-      const pressure = typeof foregroundOpportunities.pressureSnapshot === 'function'
-        ? foregroundOpportunities.pressureSnapshot()
-        : foregroundOpportunities.snapshot();
-      if (!hasForegroundPressure(pressure)) return descriptor;
-      const invocationId = schedulerInvocation?.invocationId;
-      if (typeof invocationId !== 'string' || !invocationId.trim()) {
-        throw new Error('foreground opportunity service requires an active invocation identity');
-      }
-      foregroundBoundarySequence += 1;
-      const service = await foregroundOpportunities.serviceAtBoundary({
-        invocationId,
-        boundaryId: `${invocationId}:foreground-boundary:${foregroundBoundarySequence}`,
-        dutyId: descriptor?.dutyId || `${invocationId}:command-duty:${foregroundBoundarySequence}`,
-        phase: descriptor?.phase || 'sf3d-cooperative-duty',
-        position: 'before-encode',
-        metadata: {
-          runtimeLabel: 'sf3d-webgpu-cooperative',
-          schedulerRevision: schedulerInvocation.schedulerRevision ?? null,
-        },
-      });
-      const prepared = {
-        ...descriptor,
-        metadata: { ...(descriptor?.metadata || {}), foregroundOpportunityService: service },
-      };
-      if (service.status === 'failed') {
-        const first = service.failures?.[0];
-        throw new Error(first?.failure?.error?.message || 'foreground opportunity failed');
-      }
-      return prepared;
-    },
-    settleCommandDuty() {
-      // No scheduler-owned duty ledger in this slice; settlement is a no-op.
-    },
-    async runInvocation({ invocationId }, fn) {
-      return fn({
-        invocationId,
-        schedulerRevision: null,
-        scheduler: {
-          mode: 'cooperative',
-          yieldMs: 0,
-          waitForSubmittedWorkDone: true,
-          phaseChunkSize: {},
-        },
-        async yieldToBrowser() {
-          const start = now();
-          await macrotaskYield();
-          const end = now();
-          const result = { reason: 'cooperative-boundary-duty-complete', elapsedMs: end - start };
-          if (typeof hooks.onBrowserYield === 'function') {
-            await hooks.onBrowserYield({
-              startedAtMs: start,
-              completedAtMs: end,
-              elapsedMs: end - start,
-            });
-          }
-          return result;
-        },
-      });
+    settleCommandDuty(descriptor, settlement) {
+      return kit.settleCommandDuty(descriptor, settlement);
     },
   };
 }
